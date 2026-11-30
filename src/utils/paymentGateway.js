@@ -402,18 +402,37 @@ function getPaydisiniConfig() {
 
 function md5(s) { return crypto.createHash('md5').update(String(s)).digest('hex'); }
 
+const PAYDISINI_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+
 async function paydisiniPost(cfg, fields) {
   const body = new URLSearchParams();
   Object.entries(fields).forEach(([k, v]) => { if (v !== undefined && v !== null && v !== '') body.append(k, String(v)); });
+  // User-Agent "browser" + Accept supaya tidak langsung diblok Cloudflare Bot Fight Mode.
   const res = await axios.post(cfg.baseUrl, body.toString(), {
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'Accept': 'application/json, text/plain, */*',
+      'Accept-Language': 'id-ID,id;q=0.9,en;q=0.8',
+      'User-Agent': PAYDISINI_UA
+    },
     timeout: 30000
   });
   return res.data || {};
 }
 
+// Deteksi halaman blokir Cloudflare (bukan respons API). Kembalikan pesan jelas, bukan HTML mentah.
+function paydisiniBlockMsg(payload) {
+  const s = typeof payload === 'string' ? payload : JSON.stringify(payload || '');
+  if (/cloudflare|have been blocked|attention required|enable javascript|cf-error|unable to access/i.test(s)) {
+    return 'Request diblokir Cloudflare Paydisini (IP server kemungkinan belum di-whitelist / diblok firewall Paydisini). Minta pihak Paydisini meng-allow IP server kamu, atau tanyakan apakah ada IP-whitelist di dashboard.';
+  }
+  return null;
+}
+
 function paydisiniFail(root) {
-  const msg = root.msg || root.message || JSON.stringify(root).slice(0, 300);
+  const blocked = paydisiniBlockMsg(root);
+  if (blocked) return { success: false, error: 'Paydisini: ' + blocked };
+  const msg = (root && (root.msg || root.message)) || (typeof root === 'string' ? root.slice(0, 200) : JSON.stringify(root).slice(0, 300));
   return { success: false, error: 'Paydisini: ' + msg };
 }
 
