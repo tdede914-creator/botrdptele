@@ -112,6 +112,35 @@ const server = http.createServer(async (req, res) => {
   const p = parsed.pathname;
 
   try {
+    // ---- Webhook AfpediaPay (verifikasi HMAC, butuh RAW body) ----
+    // Header: x-afpediapay-event (mis. payment.paid), x-afpediapay-signature (t=..,v1=..).
+    // Pengiriman at-least-once -> handler ini idempoten (markPaidByReference/creditByReference
+    // aman dipanggil berulang).
+    if (p === '/webhooks/afpediapay' && req.method === 'POST') {
+      const raw = await readRawBody(req);
+      const pg = require('../src/utils/paymentGateway');
+      const sig = req.headers['x-afpediapay-signature'];
+      const evt = String(req.headers['x-afpediapay-event'] || '');
+      const secret = process.env.AFPEDIAPAY_WEBHOOK_SECRET || '';
+      if (!pg.verifyAfpediapayWebhook(raw, sig, secret)) { res.writeHead(401); return res.end('invalid signature'); }
+      let body = {}; try { body = JSON.parse(raw); } catch (_) {}
+      const d = body.data || {};
+      const paid = String(body.type || evt) === 'payment.paid' || String(d.status || '').toUpperCase() === 'PAID';
+      if (paid) {
+        // Checkout/deposit disimpan memakai payment id (pay_...); merchantReference dipakai sebagai cadangan.
+        for (const ref of [d.paymentId, d.merchantReference].filter(Boolean)) {
+          try {
+            const co = await checkoutService.markPaidByReference(ref);
+            if (co.found) break;
+            const dep = await depositService.creditByReference(ref);
+            if (dep && dep.found) break;
+          } catch (e) { console.error('[web] afpediapay webhook handle error:', e); }
+        }
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end('{"ok":true}');
+    }
+
     // ---- Webhook Valqenix (verifikasi HMAC, butuh RAW body) ----
     if (p === '/webhooks/valqenix' && req.method === 'POST') {
       const raw = await readRawBody(req);

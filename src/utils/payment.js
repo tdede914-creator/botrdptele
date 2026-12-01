@@ -230,6 +230,9 @@ async function createPayment(apiKey, reffId, amount) {
   if (gateway === 'paydisini') {
     return require('./paymentGateway').createPaydisiniPayment(reffId, amount);
   }
+  if (gateway === 'afpediapay') {
+    return require('./paymentGateway').createAfpediapayPayment(reffId, amount);
+  }
   return createDompetXPayment(apiKey, reffId, amount);
 }
 
@@ -250,6 +253,9 @@ async function checkPaymentStatus(apiKeyOrTransactionId, maybeTransactionId, may
   }
   if (gateway === 'paydisini') {
     return require('./paymentGateway').checkPaydisiniStatus(transactionId);
+  }
+  if (gateway === 'afpediapay') {
+    return require('./paymentGateway').checkAfpediapayStatus(transactionId);
   }
   return checkDompetXStatus(apiKeyOrTransactionId, maybeTransactionId);
 }

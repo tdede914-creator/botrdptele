@@ -11,6 +11,7 @@ function getActiveGateway() {
   if (raw === 'valqenix') return 'valqenix';
   if (raw === 'tokopay') return 'tokopay';
   if (raw === 'paydisini') return 'paydisini';
+  if (raw === 'afpediapay' || raw === 'afpedia') return 'afpediapay';
   return 'dompetx';
 }
 
@@ -554,8 +555,156 @@ async function cancelPaydisiniPayment(transactionId) {
   }
 }
 
+// ============================================================
+// AFPEDIAPAY — QRIS (https://api.afpedia.id/api/v1)
+// Auth: header Authorization: Bearer sk_live_... (scope payments:write / payments:read).
+// POST wajib header Idempotency-Key (key sama + body sama => response sama, tanpa dobel payment).
+// Status: CREATED | PROVIDER_PENDING | PAID | EXPIRED | FAILED | CANCELLED. QR berlaku 15 menit.
+// ============================================================
+function getAfpediapayConfig() {
+  return {
+    apiKey: (process.env.AFPEDIAPAY_API_KEY || '').trim(),
+    webhookSecret: (process.env.AFPEDIAPAY_WEBHOOK_SECRET || '').trim(),
+    baseUrl: (process.env.AFPEDIAPAY_BASE_URL || 'https://api.afpedia.id/api/v1').replace(/\/$/, '')
+  };
+}
+
+function afpediapayHeaders(cfg, extra = {}) {
+  return { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: `Bearer ${cfg.apiKey}`, ...extra };
+}
+
+// merchantReference hanya boleh [A-Za-z0-9._-], 1-100 karakter.
+function afpediapayRef(reffId) {
+  const s = String(reffId || '').replace(/[^A-Za-z0-9._-]/g, '').slice(0, 100);
+  return s || `INV${Date.now()}`;
+}
+
+function afpediapayError(error) {
+  const d = error?.response?.data;
+  // Format error doc: { code: 'VALIDATION_ERROR', message: '...' } (atau nested error)
+  const code = d?.code || d?.error?.code;
+  const msg = d?.message || d?.error?.message || d?.error || (typeof d === 'string' ? d.slice(0, 200) : null);
+  if (code || msg) return `AfpediaPay: ${[code, msg].filter(Boolean).join(' - ')}`;
+  return `AfpediaPay: ${error?.message || 'request gagal'}`;
+}
+
+async function createAfpediapayPayment(reffId, amount) {
+  const cfg = getAfpediapayConfig();
+  if (!cfg.apiKey) return { success: false, error: 'AFPEDIAPAY_API_KEY belum diisi di .env' };
+  const baseAmount = Math.floor(Number(amount));
+  if (!Number.isFinite(baseAmount) || baseAmount < 152) return { success: false, error: 'AfpediaPay: nominal minimal Rp 152.' };
+  if (baseAmount > 2000000000) return { success: false, error: 'AfpediaPay: nominal melebihi batas maksimum.' };
+
+  const ref = afpediapayRef(reffId);
+  try {
+    const res = await axios.post(`${cfg.baseUrl}/payments`, { merchantReference: ref, baseAmount }, {
+      // Idempotency-Key stabil per referensi: retry jaringan tidak membuat invoice dobel.
+      headers: afpediapayHeaders(cfg, { 'Idempotency-Key': `order-${ref}` }),
+      timeout: 30000
+    });
+    const p = (res.data && res.data.payment) || res.data || {};
+    if (!p.id) return { success: false, error: 'AfpediaPay: response tidak berisi payment id.' };
+    const gross = Number(p.grossAmount || baseAmount);          // yang harus dibayar pelanggan
+    const fee = Number(p.platformFeeAmount || 0) + Number(p.providerFeeAmount || 0);
+    return {
+      success: true,
+      data: {
+        id: p.id,                       // pay_... -> dipakai saat cek status
+        reff_id: p.merchantReference || ref,
+        nominal: gross,
+        fee,
+        tambahan: 0,
+        // Saldo user dikredit sebesar nominal yang ia minta (fee tidak ikut terkredit).
+        get_balance: Number(p.baseAmount || baseAmount),
+        qr_string: p.qrString || null,
+        qr_image: p.qrUrl || null,
+        payment_url: p.qrUrl || null,
+        status: p.status || 'PROVIDER_PENDING',
+        created_at: p.createdAt || new Date().toISOString(),
+        expired_at: p.expiresAt || null,
+        payment_gateway: 'afpediapay',
+        raw: res.data
+      }
+    };
+  } catch (error) {
+    console.error('AfpediaPay create payment error:', error?.response?.status, error?.response?.data || error.message);
+    return { success: false, error: afpediapayError(error) };
+  }
+}
+
+async function checkAfpediapayStatus(transactionId) {
+  const cfg = getAfpediapayConfig();
+  if (!cfg.apiKey) return { success: false, error: 'AFPEDIAPAY_API_KEY belum diisi di .env' };
+  if (!transactionId) return { success: false, error: 'transactionId kosong' };
+  const id = String(transactionId);
+  try {
+    // id berformat pay_... -> ambil langsung. Kalau bukan, cari via merchantReference.
+    let p = null;
+    if (id.startsWith('pay_')) {
+      const res = await axios.get(`${cfg.baseUrl}/payments/${encodeURIComponent(id)}`, { headers: afpediapayHeaders(cfg), timeout: 15000 });
+      p = (res.data && res.data.payment) || null;
+    } else {
+      const res = await axios.get(`${cfg.baseUrl}/payments`, {
+        params: { merchantReference: afpediapayRef(id) },
+        headers: afpediapayHeaders(cfg), timeout: 15000
+      });
+      const list = (res.data && res.data.data) || [];
+      p = list[0] || null;
+    }
+    if (!p) return { success: false, error: 'AfpediaPay: payment tidak ditemukan.' };
+    const amt = Number(p.baseAmount || p.grossAmount || 0);
+    return {
+      success: true,
+      data: {
+        id: p.id || id,
+        reference: p.merchantReference || id,
+        // PAID -> 'paid' (dikenali sebagai lunas oleh seluruh sistem)
+        status: String(p.status || 'unknown').toLowerCase(),
+        amount: Number(p.grossAmount || amt),
+        fee: Math.max(0, Number(p.grossAmount || amt) - Number(p.merchantNetAmount || amt)),
+        // null -> pemanggil memakai nominal tersimpan saat deposit dibuat.
+        get_balance: null,
+        qr_string: p.qrString || null,
+        qr_image: p.qrUrl || null,
+        paid_at: p.paidAt || null,
+        expired_at: p.expiresAt || null,
+        payment_gateway: 'afpediapay',
+        raw: p
+      }
+    };
+  } catch (error) {
+    console.error('AfpediaPay status error:', error?.response?.status, error?.response?.data || error.message);
+    return { success: false, error: afpediapayError(error) };
+  }
+}
+
+/**
+ * Verifikasi webhook AfpediaPay.
+ * Header x-afpediapay-signature: "t=<epoch-ms>,v1=<hmac-sha256-hex>"
+ * v1 = HMAC-SHA256(signingSecret, `${t}.${rawBody}`) — rawBody HARUS string mentah
+ * (sebelum JSON.parse), dan t tidak boleh selisih > 5 menit dari sekarang.
+ */
+function verifyAfpediapayWebhook(rawBody, signatureHeader, secret) {
+  try {
+    if (!secret || !signatureHeader) return false;
+    const m = /^t=(\d+),\s*v1=([0-9a-f]{64})$/i.exec(String(signatureHeader).trim());
+    if (!m) return false;
+    const t = m[1];
+    const got = m[2].toLowerCase();
+    if (Math.abs(Date.now() - Number(t)) > 5 * 60 * 1000) return false; // anti-replay
+    const expected = crypto.createHmac('sha256', secret).update(`${t}.${rawBody}`).digest('hex');
+    const a = Buffer.from(expected, 'utf8');
+    const b = Buffer.from(got, 'utf8');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  } catch (_) { return false; }
+}
+
 module.exports = {
   getActiveGateway,
+  getAfpediapayConfig,
+  createAfpediapayPayment,
+  checkAfpediapayStatus,
+  verifyAfpediapayWebhook,
   getPaydisiniConfig,
   createPaydisiniPayment,
   checkPaydisiniStatus,
