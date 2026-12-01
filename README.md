@@ -12,6 +12,10 @@ Fork dari `BOTRDP` dengan tambahan support **Payment Gateway self-hosted (OrderK
   - **OrderKuota** (self-hosted, tanpa fee pihak ketiga) — **NEW**
   - Pakasir
   - DompetX
+  - Valqenix (QRIS)
+  - TokoPay (QRIS)
+  - Paydisini (QRIS)
+  - **AfpediaPay** (QRIS, QR Midtrans + webhook) — **NEW**
   - Crypto USDT (Binance Personal API, BEP20)
 - Withdraw ke rekening bank (via Atlantic H2H)
 
@@ -32,6 +36,25 @@ Pilih dengan env `PAYMENT_GATEWAY`:
 - `orderkuota` — self-hosted, butuh [PG-Donn-](https://github.com/tdede914-creator/PG-Donn-) jalan di VPS
 - `pakasir` — bayar per transaksi ke Pakasir
 - `dompetx` — bayar per transaksi ke DompetX
+- `valqenix` — QRIS via Valqenix
+- `tokopay` — QRIS via TokoPay
+- `paydisini` — QRIS via Paydisini
+- `afpediapay` — QRIS via AfpediaPay (QR Midtrans), dengan webhook otomatis
+
+### Setup AfpediaPay
+
+1. Buat API key merchant di dashboard AfpediaPay (scope `payments:write` + `payments:read`).
+2. Isi env di bot:
+   ```env
+   PAYMENT_GATEWAY=afpediapay
+   AFPEDIAPAY_API_KEY=sk_live_xxx
+   AFPEDIAPAY_BASE_URL=https://api.afpedia.id/api/v1
+   AFPEDIAPAY_WEBHOOK_SECRET=whsec_xxx   # dari Dashboard -> Webhook
+   ```
+3. (Opsional, disarankan) Daftarkan Webhook URL di dashboard AfpediaPay ke
+   `https://DOMAIN-ANDA/webhooks/afpediapay` supaya pembayaran lunas diproses
+   otomatis tanpa polling. Pastikan `src/webhookServer.js` / `web/server.js` jalan
+   dan dapat diakses publik.
 
 ### Setup OrderKuota (recommended)
 
