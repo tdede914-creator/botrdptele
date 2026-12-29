@@ -18,6 +18,13 @@ const { getBalance, deductBalance, addBalance } = require('../utils/userManager'
 const { notifyRentOrderSuccess, notifyOrderTestimonial } = require('../utils/orderNotifier');
 const { pack: cbPack } = require('../utils/cbToken');
 
+// Escape karakter spesial Markdown (legacy Telegram) agar email/label API yang
+// mengandung '_', '*', '`', '[' tidak merusak parsing pesan (error 400
+// "can't parse entities: Can't find end of the entity").
+function escapeMd(s) {
+  return String(s == null ? '' : s).replace(/[_*`\[]/g, '\\$&');
+}
+
 // -------------------------------------------------------------------------
 // Sizes cache
 // -------------------------------------------------------------------------
@@ -690,7 +697,7 @@ async function showApiMenu(bot, chatId, messageId) {
   if (!await requireRenter(bot, chatId, messageId)) return;
   const apis = await renterManager.listApis(chatId);
   const lines = apis.length
-    ? apis.map(a => `${a.provider || 'DigitalOcean'} API#${a.id} • ${a.email || '-'} • ${Number(a.status) === 1 ? 'Aktif' : 'Nonaktif'}`).join('\n')
+    ? apis.map(a => `${escapeMd(a.provider || 'DigitalOcean')} API#${a.id} • ${escapeMd(a.email || '-')} • ${Number(a.status) === 1 ? 'Aktif' : 'Nonaktif'}`).join('\n')
     : 'Belum ada API cloud. Tambahkan API DigitalOcean, Linode, AWS, atau UpCloud.';
   return safeMessageEditor.editMessage(bot, chatId, messageId, `🔑 *API Cloud Renter*\n\n${lines}`, {
     parse_mode: 'Markdown',
